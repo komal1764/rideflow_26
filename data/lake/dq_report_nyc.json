@@ -1,0 +1,19 @@
+{
+  "source": "data/raw/yellow_tripdata_2026-01.parquet",
+  "bronze_rows": 3724889,
+  "rules": {
+    "pickup_not_in_month": 7,
+    "dropoff_before_pickup": 45070,
+    "duration_out_of_range(1-180min)": 85502,
+    "distance_out_of_range(0.1-60mi)": 159121,
+    "fare_out_of_range(2-300)": 42476,
+    "passenger_count_gt_6": 7,
+    "null_location": 0,
+    "implausible_speed(>100mph)": 45801
+  },
+  "imputed_null_passenger_count": 1088058,
+  "silver_rows": 3480925,
+  "rejected_rows": 243964,
+  "reject_pct": 6.55,
+  "seconds": 7.2
+}

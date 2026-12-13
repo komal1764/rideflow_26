@@ -1,0 +1,8 @@
+{
+  "eta_mae": 4.57,
+  "eta_baseline_mae": 10.15,
+  "fare_mae": 2.774,
+  "fare_baseline_mae": 11.87,
+  "batch256_predict_ms": 3.14,
+  "k_inr_per_usd": 4.05
+}

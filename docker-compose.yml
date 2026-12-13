@@ -1,0 +1,97 @@
+# RideFlow – 3-broker KRaft Kafka (RF=3, min.insync=2), Redis hot store, N stream workers,
+# archiver (Parquet bronze), API/WebSocket push gateway, simulator.
+x-kafka-env: &kenv
+  CLUSTER_ID: "MkU3OEVBNTcwNTJENDM2Qk"
+  KAFKA_PROCESS_ROLES: broker,controller
+  KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka1:9093,2@kafka2:9093,3@kafka3:9093
+  KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+  KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+  KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+  KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 3
+  KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 3
+  KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 2
+  KAFKA_DEFAULT_REPLICATION_FACTOR: 3
+  KAFKA_MIN_INSYNC_REPLICAS: 2
+  KAFKA_NUM_PARTITIONS: 12
+  KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+  KAFKA_UNCLEAN_LEADER_ELECTION_ENABLE: "false"
+  KAFKA_LOG_RETENTION_HOURS: 24
+
+x-kafka: &kafka
+  image: apache/kafka:3.8.0
+  healthcheck:
+    test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1"]
+    interval: 5s
+    timeout: 10s
+    retries: 20
+
+x-app: &app
+  build: .
+  environment: &appenv
+    KAFKA_BOOTSTRAP: kafka1:9092,kafka2:9092,kafka3:9092
+    REDIS_URL: redis://redis:6379/0
+    BATCH: "1000"
+    OMP_NUM_THREADS: "1"
+    OPENBLAS_NUM_THREADS: "1"
+    MKL_NUM_THREADS: "1"
+  volumes: ["./data:/app/data", "./models:/app/models"]
+  depends_on:
+    topics: {condition: service_completed_successfully}
+    redis: {condition: service_started}
+  restart: unless-stopped
+
+services:
+  kafka1:
+    <<: *kafka
+    container_name: kafka1
+    ports: ["29092:29092"]
+    environment: {<<: *kenv, KAFKA_NODE_ID: 1, KAFKA_LISTENERS: "PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:29092", KAFKA_ADVERTISED_LISTENERS: "PLAINTEXT://kafka1:9092,EXTERNAL://localhost:29092"}
+  kafka2:
+    <<: *kafka
+    container_name: kafka2
+    ports: ["29093:29093"]
+    environment: {<<: *kenv, KAFKA_NODE_ID: 2, KAFKA_LISTENERS: "PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:29093", KAFKA_ADVERTISED_LISTENERS: "PLAINTEXT://kafka2:9092,EXTERNAL://localhost:29093"}
+  kafka3:
+    <<: *kafka
+    container_name: kafka3
+    ports: ["29094:29094"]
+    environment: {<<: *kenv, KAFKA_NODE_ID: 3, KAFKA_LISTENERS: "PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:29094", KAFKA_ADVERTISED_LISTENERS: "PLAINTEXT://kafka3:9092,EXTERNAL://localhost:29094"}
+
+  topics:
+    image: apache/kafka:3.8.0
+    depends_on: {kafka1: {condition: service_healthy}, kafka2: {condition: service_healthy}, kafka3: {condition: service_healthy}}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        K=/opt/kafka/bin/kafka-topics.sh; B=kafka1:9092,kafka2:9092,kafka3:9092
+        $$K --bootstrap-server $$B --create --if-not-exists --topic rideflow.events --partitions 12 --replication-factor 3 --config min.insync.replicas=2
+        $$K --bootstrap-server $$B --create --if-not-exists --topic rideflow.dlq --partitions 3 --replication-factor 3 --config min.insync.replicas=2
+        $$K --bootstrap-server $$B --describe --topic rideflow.events
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "1gb", "--maxmemory-policy", "noeviction"]
+    ports: ["6379:6379"]
+
+  worker:
+    <<: *app
+    command: python -m stream.worker
+    deploy: {replicas: 6}          # scale live:  docker compose up -d --scale worker=4
+
+  archiver:
+    <<: *app
+    command: python -m stream.archiver
+
+  api:
+    <<: *app
+    command: uvicorn api.main:app --host 0.0.0.0 --port 8000
+    ports: ["8000:8000"]
+
+  simulator:
+    <<: *app
+    command: python -m sim.simulator --rate ${RATE:-5000} --duration ${DURATION:-600} --procs ${PROCS:-3}
+    restart: "no"
+    profiles: ["load"]
+    depends_on:
+      worker: {condition: service_started}
+      api: {condition: service_started}

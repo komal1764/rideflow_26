@@ -1,0 +1,10 @@
+﻿.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+data/raw/*.parquet
+data/lake/bronze/
+data/lake/silver/
+demo_log.txt
+patch_v2.py
+.env
